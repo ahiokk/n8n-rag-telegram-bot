@@ -1,107 +1,38 @@
-# RAG-ассистент на n8n для Telegram
+# Telegram bot for questions about PDFs
 
-<p align="center">
-  <img src="image.png" alt="Скриншот n8n workflow" width="100%">
-</p>
+[Read in Russian](README_RU.md)
 
-`n8n`-проект с `RAG`-логикой: workflow индексирует PDF-документы из `Google Drive`, сохраняет эмбеддинги в `Supabase Vector Store` и отвечает на вопросы пользователя в `Telegram` только на основе найденных фрагментов документа.
+The bot answers questions about PDFs in a Google Drive folder. I built the indexing and chat flows in n8n. When a document changes, the workflow replaces its old passages so a search won't return both versions.
 
-Видео-демо: [Yandex Disk](https://disk.yandex.ru/d/DRrmFknX04wiBA)
+[Video demo](https://disk.yandex.ru/d/DRrmFknX04wiBA) | [Workflow export](RAG_workflow.json) | [Screenshot of the original n8n workflow](image.png)
 
-## О проекте
+## Keeping the index current
 
-В этом проекте я собрал прикладной `RAG`-workflow в `n8n` без отдельного backend-сервиса. Сценарий состоит из двух частей:
+1. A Schedule Trigger starts a scan of the Google Drive folder. `Loop Over Items` processes one file at a time.
+2. The workflow compares the file's ID and revision hash with `Document_manager` in Supabase. A switch separates new, changed and unchanged files.
+3. For a new file, it creates a tracking record. For a changed file, it deletes the previous chunks from `documents_qwen` and updates the hash. Unchanged files skip indexing.
+4. Google Drive supplies the PDF. `Extract from File` reads the text, and a recursive character splitter divides it into passages.
+5. The default data loader and embedding model prepare the passages for the Supabase vector store.
 
-- автоматическая индексация документов из папки `Google Drive`;
-- Telegram-бот, который отвечает на вопросы по содержимому документов через векторный поиск.
+## Answering a question
 
-Важная часть workflow не только в самом ответе модели, но и в автоматизации вокруг него: документы проверяются по `revision/hash`, новые и измененные файлы переиндексируются, старые векторные записи удаляются, а бот отвечает только по найденным фрагментам и не должен выдумывать информацию.
+A Telegram message starts the second flow. The bot posts a temporary reply while the agent looks up the three closest passages. When the answer is ready, the bot edits that same message.
 
-## Что делает workflow
+The prompt tells the agent to call the search tool before every answer, use only the retrieved text and say when the documents don't provide an answer.
 
-1. По расписанию workflow просматривает папку в `Google Drive`.
-2. Для каждого файла проверяет, есть ли он уже в таблице `Document_manager` в `Supabase`.
-3. Если файл новый, создается запись и запускается индексация.
-4. Если файл изменился, старые чанки удаляются из `documents_qwen`, хэш обновляется и документ индексируется заново.
-5. PDF скачивается и извлекается в текст.
-6. Текст разбивается на чанки и отправляется в `Supabase Vector Store`.
-7. Пользователь пишет вопрос в `Telegram`.
-8. Бот отправляет промежуточное сообщение `Сейчас отвечу, дай подумать...`.
-9. `AI Agent` делает retrieval по векторной базе и формирует ответ только по найденным фрагментам.
-10. Временное сообщение редактируется в финальный ответ.
+| Setting | Value |
+| --- | --- |
+| Chat model via OpenRouter | `minimax/minimax-m2.5` |
+| Embeddings | `qwen/qwen3-embedding-8b` |
+| Vector store | Supabase, `documents_qwen` |
+| Document registry | `Document_manager` |
+| Retrieval mode | `retrieve-as-tool` |
+| Passages per query | `topK = 3` |
 
-## Как устроен pipeline
+## Try it in n8n
 
-### Индексация документов
+Import `RAG_workflow.json` into n8n. Connect your Telegram, Google Drive, Supabase, chat and embedding accounts. Check the folder ID, table names and model IDs before running the indexing flow. Once the first PDF is indexed, send the bot a question about it.
 
-- `Schedule Trigger`
-- `Google Drive`: поиск файлов в папке
-- `Loop Over Items`
-- `Supabase`: проверка `document_id` и `hash`
-- `Switch`: новый / изменённый / без изменений
-- `Google Drive`: скачивание файла
-- `Extract from File`: извлечение текста из PDF
-- `Recursive Character Text Splitter`
-- `Default Data Loader`
-- `Embeddings`
-- `Supabase Vector Store`: запись чанков в векторную базу
+## Possible extensions
 
-### Ответ пользователю
-
-- `Telegram Trigger`
-- сообщение-заглушка `Сейчас отвечу, дай подумать...`
-- `AI Agent`
-- `OpenRouter Chat Model`
-- `Supabase Vector Store` в режиме `retrieve-as-tool`
-- редактирование сообщения в `Telegram` с финальным ответом
-
-## Технические детали
-
-- Оркестрация: `n8n`
-- Канал общения: `Telegram`
-- Источник документов: `Google Drive`
-- Хранилище векторов: `Supabase`
-- Таблицы: `documents_qwen`, `Document_manager`
-- Чат-модель: `minimax/minimax-m2.5`
-- Модель эмбеддингов: `qwen/qwen3-embedding-8b`
-- Retrieval в workflow: `topK = 3`
-
-Отдельно в prompt агента задано правило:
-
-- перед каждым ответом обязательно использовать инструмент поиска;
-- отвечать только по найденным фрагментам;
-- если точного ответа нет, явно сообщать об этом.
-
-## Что лежит в репозитории
-
-- `RAG_workflow.json` - экспорт workflow из `n8n`
-- `image.png` - скриншот workflow
-- `README.md` - описание проекта и логики работы
-
-Видео я бы не хранил внутри репозитория, поэтому для демо лучше оставить внешнюю ссылку.
-
-## Что показывает проект
-
-Этот проект демонстрирует навыки:
-
-- проектирования прикладного `RAG`-сценария без отдельного backend-кода;
-- работы с `n8n` как средой оркестрации LLM-пайплайна;
-- интеграции `Telegram`, `Google Drive`, `Supabase` и LLM-модели в одном workflow;
-- организации автоматической переиндексации документов по изменению `hash/revision`;
-- построения retrieval-логики и ограничений на ответы модели.
-
-## Как использовать
-
-1. Импортировать `RAG_workflow.json` в `n8n`.
-2. Подключить свои credentials для `Telegram`, `Google Drive`, `Supabase` и LLM/embeddings.
-3. Проверить идентификаторы папки, таблиц и моделей.
-4. Запустить workflow индексации.
-5. Отправить вопрос боту в `Telegram`.
-
-## Что можно улучшить дальше
-
-- добавить поддержку нескольких папок или отдельных коллекций документов;
-- вынести параметры индексации и моделей в переменные окружения;
-- добавить логирование качества ответов и частоты retrieval hits;
-- сделать отдельный workflow для ручного переиндекса по кнопке или webhook;
-- добавить фильтрацию по типам документов и source metadata в retrieval.
+I would track retrieval hits and answer quality, then add document metadata filters for separate folders or collections. The model and indexing settings could move into environment variables. A manual reindex action would make it easier to test one changed document.
